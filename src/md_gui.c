@@ -1,28 +1,17 @@
 /*
  * Mediathek Downloader – grafische Oberfläche (GTK 3)
  * ===================================================
- * Aufbau und Optik wie beim AV1-Converter. Fünf Seiten, oben umschaltbar:
- *   Vorschau       Filme und Serien als Kacheln mit Bild; Häkchen sammeln eine Auswahl, die
- *                  Detailansicht zeigt Serie -> Staffel -> Folge mit dem Stand jeder Folge
- *   Meine Videos   oben die neuen Folgen schon geladener Serien seit dem letzten Download,
- *                  darunter alles Geladene als Kacheln, Serien mit Staffeln und Folgen;
- *                  abgespielt wird im eingebauten Player (md_player.c), der sich den Stand
- *                  jeder Datei merkt
- *   Warteschlange  Downloads mit Pause, Fortsetzen und Tempolimit
- *   Statistik      Sehzeit, Downloads und Platz
- *   Einstellungen  Speicherort, Qualität, AV1
+ * Seiten im GtkStack: Vorschau, Meine Videos, Warteschlange, Statistik, Einstellungen, dazu
+ * der Player (md_player.c).
  *
- * Die Startliste läuft in einem eigenen Thread, das Ergebnis kommt über g_idle_add() in den
- * GTK-Hauptthread. Die Warteschlange arbeitet in der Engine (md_core.c); ein Timer holt alle
- * 500 ms den Stand ab. Der gesamte Zustand der Oberfläche liegt in der Struktur "ui".
+ * Arbeit im Hintergrund (Startliste, Suche, Bilder …) läuft in eigenen Threads, die Ergebnisse
+ * kommen über g_idle_add() in den GTK-Hauptthread. Die Warteschlange arbeitet in der Engine
+ * (md_core.c); ein Timer holt alle TICK_MS den Stand ab. Der gesamte Zustand der Oberfläche
+ * liegt in der Struktur "ui".
  *
  * Aufbau dieser Datei: kleine Helfer – Einstellungen – Trefferbaum – Spurenauswahl –
- * Seite Vorschau – Neue Folgen – Seite Warteschlange – Seite Meine Videos –
- * Seite Einstellungen –
- * Fenster, Menü, Programmstart
- *
- * Aufruf:
- *     mediathek-downloader
+ * Seite Vorschau – Neue Folgen – Seite Warteschlange – Seite Meine Videos (samt Statistik und
+ * Speicherort prüfen) – Seite Einstellungen – Fenster, Menü, Programmstart
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -66,7 +55,7 @@
 #define FOOTER_NEWS 1
 #define FOOTER_COUNT 2
 #define NO_GENRE "Ohne Kategorie"
-#define MD_SOURCE_ALL_1_4 7     /* so stand "Alle" früher in den Einstellungen */
+#define MD_SOURCE_ALL_1_4 7     /* alte Werte für "Alle" in der Einstellungsdatei */
 #define MD_SOURCE_ALL_1_5 511
 #define MD_SOURCE_ALL_1_6 1023
 #define MD_SOURCE_ALL_1_8 131071
@@ -860,8 +849,8 @@ static void settings_load(void)
         g_free(c->dir);
         c->dir = g_build_filename(videos ? videos : g_get_home_dir(), "Mediathek", NULL);
     }
-    /* Bis 2.2 gab es einen eigenen Ordner für den Zwischenspeicher. War einer gewählt, wird er
-     * zum Ordner für alle Programmdaten; der Zwischenspeicher zieht dort in den Unterordner. */
+    /* alte Einstellung "Cacheordner" (eigener Ordner des Zwischenspeichers): Er wird zum Ordner
+     * für alle Programmdaten, der Zwischenspeicher zieht dort in den Unterordner. */
     char *cache_dir = g_key_file_get_string(file, SETTINGS_GROUP, "Cacheordner", NULL);
     if (cache_dir && *cache_dir && !g_str_has_suffix(cache_dir, G_DIR_SEPARATOR_S "bilder")) {
         char *error = NULL;
@@ -1847,7 +1836,6 @@ static void on_source_toggled(GtkToggleButton *b, gpointer d)
     rebuild_preview();
 }
 
-/* Zeile "Mediathek: ZDF ARD 3sat Alle" */
 /* Knöpfe der Mediatheken; brechen in schmalen Fenstern um */
 static GtkWidget *build_source_bar(void)
 {
@@ -3450,7 +3438,7 @@ static GtkWidget *build_news_section(void)
 }
 
 /* ---------------------------------------------------------------------------
- * Seite Downloads
+ * Seite Warteschlange
  * ------------------------------------------------------------------------- */
 static void job_row_free(gpointer data)
 {
@@ -3818,7 +3806,7 @@ static void update_downloads_hero(const MdJobView *jobs, int count)
     g_free(title);
 
     GString *sub = g_string_new(NULL);
-    /* keine Restzeit: sie galt nur für den längsten laufenden Download, nicht für die offenen */
+    /* keine Restzeit: sie gälte nur für den längsten laufenden Download, nicht für die offenen */
     if (speed > 0) {
         char *text = md_format_size(speed);
         g_string_append_printf(sub, "%s/s · ", text);
@@ -4148,7 +4136,7 @@ static GtkWidget *build_downloads_page(void)
  *
  * Alles Geladene als Kacheln wie in einer Mediathek: oben "Weiterschauen" und "Zuletzt
  * geladen", darunter Serien und Filme von A bis Z. Eine Serie öffnet sich mit ihren Staffeln
- * und Folgen. Wie weit jede Datei geschaut ist, steht in ~/.mediathek-downloader/wiedergabe.tsv.
+ * und Folgen. Wie weit jede Datei geschaut ist, steht in WATCH_FILE im Datenordner.
  * ------------------------------------------------------------------------- */
 /* bis zum Abspann geschaut */
 static bool watch_done(const WatchState *w)

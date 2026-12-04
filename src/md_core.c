@@ -1,19 +1,15 @@
 /*
  * Mediathek Downloader – Engine
  * =============================
- * Sucht Filme und Serien in den Mediatheken von ZDF, ARD und 3sat, lädt sie herunter
- * und wandelt sie auf Wunsch nach AV1 um. Bedient wird die Engine über md_core.h – von
- * der Terminal-Version (md_cli.c) und der grafischen Oberfläche (md_gui.c).
+ * Suche, Download und AV1-Umwandlung; Schnittstelle in md_core.h.
  *
- * Quellen und Werkzeuge:
- *   * Suche: API von MediathekViewWeb (Metadaten und direkte MP4-Adressen).
+ *   * Suche: API von MediathekViewWeb (Metadaten und direkte MP4-Adressen), dazu eigene
+ *     Schnittstellen (Netzkino, NRK).
  *   * Download: das Programm curl. "-C -" setzt .part-Dateien fort, "--limit-rate"
- *     begrenzt das Tempo. Pausieren beendet curl – die .part-Datei bleibt, deshalb
- *     überlebt eine Pause auch das Beenden des Programms und einen Neustart des PCs.
- *     Ändert sich das Tempolimit, wird curl mit dem neuen Wert neu gestartet.
- *   * AV1: ffmpeg mit denselben Werten wie der AV1-Converter – GPU per VAAPI
- *     (Qualität 64, 10 Bit; unter Windows NVENC, QSV oder AMF), CPU per SVT-AV1 (RF 35).
- *     Der Ton wird unverändert übernommen. Eine pausierte Umwandlung wird angehalten
+ *     begrenzt das Tempo. Pausieren beendet curl, die .part-Datei bleibt. Ändert sich das
+ *     Tempolimit, wird curl mit dem neuen Wert neu gestartet. HLS-Streams lädt ffmpeg.
+ *   * AV1: ffmpeg, GPU per VAAPI (10 Bit; unter Windows NVENC, QSV oder AMF), CPU per
+ *     SVT-AV1. Der Ton wird unverändert übernommen. Eine pausierte Umwandlung wird angehalten
  *     (SIGSTOP, unter Windows NtSuspendProcess).
  *   * Sprachen: Das ZDF liefert jede Sprache als eigene MP4-Datei (…a1a2… Deutsch,
  *     …a3a4… Englisch, …a5a6… Audiodeskription). Die Suche fasst diese Fassungen zu
@@ -26,15 +22,16 @@
  *   * Fertige Downloads heißen erst nach der Größenprüfung <Name>.mp4.
  *   * AV1-Ergebnisse entstehen in einer versteckten Temp-Datei und werden geprüft
  *     (AV1-Spur, Dauer). Ist das Ergebnis nicht kleiner, bleibt die MP4-Datei.
- *   * Die Warteschlange steht in ~/.mediathek-downloader/warteschlange.tsv. Nach dem
- *     Start sind offene Aufträge pausiert und warten auf "Fortsetzen".
+ *   * Die Warteschlange steht in warteschlange.tsv im Datenordner. Nach dem Start sind
+ *     offene Aufträge pausiert.
  *
- * Linux und Windows: Was sich unterscheidet (Prozesse, Pipes, freier Platz), steht im
- * Abschnitt Prozesse hinter G_OS_WIN32; alles andere ist für beide gleich.
+ * Linux und Windows: Unterschiede stehen hinter G_OS_WIN32, die meisten (Prozesse, Pipes,
+ * freier Platz) im Abschnitt Prozesse.
  *
- * Aufbau dieser Datei: Konfiguration – kleine Helfer – Protokoll – Prozesse –
- * JSON-Leser – Suche – Pfade – Warteschlange (Speichern, Laden) – Download –
- * Umwandlung – Verteiler – öffentliche Schnittstelle
+ * Aufbau dieser Datei: Konfiguration – kleine Helfer – Protokoll – Prozesse – JSON-Leser –
+ * Suche (MediathekViewWeb, Netzkino, NRK) – Pfade – Verlauf – Titelbilder und Kategorien –
+ * IMDb – Warteschlange (Speichern, Laden) – Download – HLS-Streams – Umwandlung – Intros und
+ * Rückblicke – Verteiler – öffentliche Schnittstelle (Datenordner, Updates, Autostart)
  *
  * Namenskonventionen: md_* = öffentliche Schnittstelle (md_core.h), q.* = globaler
  * Zustand der Warteschlange (geschützt durch q.lock), GROSSBUCHSTABEN = Konstanten.
@@ -133,13 +130,13 @@ static const double QUALITY_KBIT_PER_SECOND[] = {6660, 3360, 808};
 #define QUEUE_HEADER "#mediathek-downloader-warteschlange 1"
 #define QUEUE_HEADER_OLD "#zdf-downloader-warteschlange 1"
 #define OLD_APP_DIR ".zdf-downloader"
-#define LEGACY_APP_DIR ".mediathek-downloader"  /* bis 2.2: immer im Benutzerordner */
+#define LEGACY_APP_DIR ".mediathek-downloader"  /* alter fester Datenordner im Benutzerordner */
 #define DATA_DIR_NAME "Mediathek Downloader"    /* Unterordner im gewählten Ordner */
 #define LOG_MAX_BYTES (2 * 1024 * 1024)
 #define CACHE_SEARCH_KEEP_SECONDS (2 * 24 * 3600)
 #define HISTORY_CHECK_SECONDS 10    /* so alt darf das Wissen über vorhandene Dateien sein */
 #define CACHE_DIR_NAME "Zwischenspeicher"
-#define OLD_CACHE_DIR_NAME "bilder"             /* bis 2.2 */
+#define OLD_CACHE_DIR_NAME "bilder"             /* alter Name des Zwischenspeichers */
 #define POINTER_DIR "mediathek-downloader"      /* in ~/.config bzw. %LOCALAPPDATA% */
 #define POINTER_FILE "datenordner"              /* gewählter Ordner, fehlt = Standard */
 #define HISTORY_FILE "verlauf.tsv"
@@ -2273,8 +2270,8 @@ char *md_title_key(const MdTitle *t)
 /* ---------------------------------------------------------------------------
  * Verlauf
  *
- * Merkt sich jede fertige Datei in ~/.mediathek-downloader/verlauf.tsv. So bleibt eine Folge
- * auch dann als geladen erkennbar, wenn der Speicherort inzwischen ein anderer ist.
+ * Merkt sich jede fertige Datei in verlauf.tsv im Datenordner. So bleibt eine Folge auch
+ * dann als geladen erkennbar, wenn der Speicherort inzwischen ein anderer ist.
  * -------------------------------------------------------------------------*/
 typedef struct {
     char *key;
@@ -3148,7 +3145,7 @@ static void add_genre(GPtrArray *genres, const char *name)
     static const struct {
         const char *from, *to;
     } NAMES[] = {
-        {"Spielfilm", NULL},    /* stand bis 1.3.0 im Zwischenspeicher, sagt nichts über den Film */
+        {"Spielfilm", NULL},    /* steht in alten Einträgen des Zwischenspeichers, sagt nichts über den Film */
         {"Short", NULL}, {"Adult", NULL},
         {"Comedy", "Komödie"}, {"Romance", "Romanze"}, {"Crime", "Krimi"},
         {"Documentary", "Dokumentation"}, {"Family", "Familie"}, {"Adventure", "Abenteuer"},
@@ -3693,7 +3690,7 @@ static void queue_load(void)
     for (int i = 1; lines[i]; i++) {
         char **f = g_strsplit(lines[i], "\t", -1);
         guint fields = g_strv_length(f);
-        if (fields == 19 || fields == 20) {    /* bis 1.7.0 ohne Qualität */
+        if (fields == 19 || fields == 20) {    /* altes Format ohne Qualität */
             Job *j = g_new0(Job, 1);
             j->id = ++q.next_id;
             j->state = (MdJobState)CLAMP(atoi(f[0]), MD_JOB_WAITING, MD_JOB_FAILED);
@@ -4605,7 +4602,7 @@ static void add_gpu_encoder(GPtrArray *a, const char *device, const char *qualit
                      : g_strdup("");
     /* Ohne Dekodieren in der Grafikkarte rechnet der Prozessor nach 10 Bit um und lädt die
      * Bilder hoch: scale_vaapi scheitert bei manchen Dateien kurz vor dem Ende („Cannot
-     * allocate memory“, gesehen bei Notruf Hafenkante), auch mit Bildern aus dem Prozessor. */
+     * allocate memory“), auch mit Bildern aus dem Prozessor. */
     char *filter = gpu_decode
                        ? g_strdup_printf("%s%sformat=nv12|p010|vaapi,hwupload,scale_vaapi=%sformat=p010",
                                          crop ? crop : "", crop ? "," : "", size)
@@ -4776,9 +4773,10 @@ bool md_detect_bars(const char *path, MdCrop *crop)
  * Wie bei Jellyfin: Von den ersten INTRO_SCAN Sekunden einer Folge und zweier Nachbarfolgen
  * derselben Serie berechnet libchromaprint aus dem Ton, den ffmpeg dekodiert, einen
  * Audio-Fingerabdruck (ein 32-Bit-Wert je INTRO_STEP Sekunden). Die Bibliothek statt des
- * chromaprint-Muxers von ffmpeg, weil das ffmpeg unter Windows (MSYS2) ohne ihn gebaut ist. Ein Abschnitt, der in beiden Folgen gleich klingt (je Wert
- * höchstens INTRO_MAX_BITS abweichende Bits, Lücken bis INTRO_GAP), mindestens INTRO_MIN
- * und höchstens INTRO_MAX lang, ist das Intro – auch wenn vorher schon eine Szene läuft.
+ * chromaprint-Muxers von ffmpeg, weil das ffmpeg unter Windows (MSYS2) ohne ihn gebaut ist.
+ * Ein Abschnitt, der in beiden Folgen gleich klingt (je Wert höchstens INTRO_MAX_BITS
+ * abweichende Bits, Lücken bis INTRO_GAP), mindestens INTRO_MIN und höchstens INTRO_MAX lang,
+ * ist das Intro – auch wenn vorher schon eine Szene läuft.
  * Beide Nachbarn müssen ihn bestätigen: So gilt ein Rückblick auf die Vorwoche, den nur die
  * vorige Folge enthält, nicht als Intro. Anfang und Ende rücken danach auf den nächsten
  * Schnitt im Bild, denn der Fingerabdruck endet etwas früher. Ergebnisse stehen in
@@ -5708,7 +5706,7 @@ static GPtrArray *build_ffmpeg_cmd(const Job *j, bool copy, MdEncoder encoder, b
     }
 #else
     /* Windows: dekodieren in der Grafikkarte (D3D11VA, DXVA2 oder CUDA, was geht); die Bilder
-     * kommen in den Hauptspeicher zurück, Zuschneiden und Umrechnen bleiben wie bisher. Geht
+     * kommen in den Hauptspeicher zurück, Zuschneiden und Umrechnen laufen dort. Geht
      * keiner der Wege, dekodiert ffmpeg im Prozessor. */
     if (!copy && encoder == MD_ENCODER_GPU && gpu_decode)
         args_add(a, (const char *const[]){"-hwaccel", "auto", NULL});
@@ -6090,7 +6088,7 @@ static gpointer dispatcher_thread(gpointer data)
  * Ordner: "<gewählter Ordner>/Mediathek Downloader". Ohne Wahl unter Windows im
  * Installationsordner ("…\Mediathek Downloader\Daten"); unter Linux ist der Installationsordner
  * /usr nicht beschreibbar, dort bleibt es ~/.mediathek-downloader. Welcher Ordner gewählt ist,
- * steht als einziges außerhalb: in ~/.config/mediathek-downloader/datenordner.
+ * steht als einziges außerhalb: in POINTER_FILE unter ~/.config bzw. %LOCALAPPDATA%.
  * ------------------------------------------------------------------------- */
 static char *g_data_parent;     /* gewählter Ordner, NULL = Standard */
 static char *g_data_problem;    /* gewählter Ordner war beim Start nicht erreichbar */
@@ -6335,7 +6333,7 @@ bool md_set_data_parent(const char *parent, char **error)
     return ok;
 }
 
-/* Datenordner beim Start festlegen; Daten älterer Versionen ziehen mit */
+/* Datenordner beim Start festlegen; alte Datenordner ziehen mit um */
 static void choose_data_dir(void)
 {
     char *pointer = pointer_path(), *parent = NULL;
@@ -6351,12 +6349,12 @@ static void choose_data_dir(void)
         g_clear_pointer(&parent, g_free);
         dir = md_default_data_dir();
     }
-    /* Bis Version 1.2 hieß das Programm ZDF-Downloader */
+    /* Datenordner unter dem alten Programmnamen (ZDF-Downloader) übernehmen */
     char *legacy = legacy_app_dir(), *oldest = g_build_filename(g_get_home_dir(), OLD_APP_DIR, NULL);
     if (g_file_test(oldest, G_FILE_TEST_IS_DIR) && !g_file_test(legacy, G_FILE_TEST_EXISTS))
         g_rename(oldest, legacy);
     g_free(oldest);
-    /* bis 2.2 lag alles in ~/.mediathek-downloader */
+    /* Inhalt des alten festen Datenordners ~/.mediathek-downloader in den aktuellen holen */
     if (strcmp(legacy, dir) && has_app_files(legacy) && !has_app_files(dir) &&
         !g_data_problem) {
         g_mkdir_with_parents(dir, 0755);

@@ -13,8 +13,8 @@
 #define MD_VERSION "2.8.2"
 #define MD_MAX_DOWNLOADS 4      /* höchstens so viele Downloads gleichzeitig */
 #define MD_MAX_CONVERSIONS 3    /* höchstens so viele Umwandlungen gleichzeitig */
-#define MD_DEFAULT_GPU_QUALITY 64   /* VAAPI-AV1 (0–255), wie im AV1-Converter */
-#define MD_DEFAULT_CPU_RF 35        /* SVT-AV1 (0–63), wie im AV1-Converter */
+#define MD_DEFAULT_GPU_QUALITY 64   /* VAAPI-AV1 (0–255) */
+#define MD_DEFAULT_CPU_RF 35        /* SVT-AV1 (0–63) */
 
 typedef enum { MD_KIND_ALL, MD_KIND_FILMS, MD_KIND_SERIES } MdKind;
 /* Mediatheken als Bitmaske */
@@ -28,7 +28,7 @@ typedef enum {
     MD_SOURCE_TAGESSCHAU24 = 1 << 22, MD_SOURCE_FUNK = 1 << 24,
     MD_SOURCE_ARTE_INTL = 1 << 25,  /* ARTE auf Englisch, Französisch, Spanisch … */
     MD_SOURCE_NRK = 1 << 27,
-    /* Bits 14, 23, 26 und 28 waren bis 1.9 ORF, DW, Internet Archive und Commons */
+    /* Bits 14, 23, 26, 28 frei: alte Einstellungen nutzen sie für entfernte Mediatheken */
     MD_SOURCE_ALL = ((1 << 28) - 1) & ~((1 << 14) | (1 << 23) | (1 << 26))
 } MdSource;
 typedef enum { MD_QUALITY_HIGH, MD_QUALITY_MEDIUM, MD_QUALITY_LOW } MdQuality;
@@ -136,7 +136,7 @@ typedef struct {
 } MdHistoryEntry;
 
 /* --- Start und Ende ----------------------------------------------------- */
-/* persist: Warteschlange in ~/.mediathek-downloader speichern und von dort laden */
+/* persist: Warteschlange im Datenordner speichern und von dort laden */
 void md_init(bool persist);
 /* laufende Arbeit anhalten (.part-Dateien bleiben) und Warteschlange sichern */
 void md_shutdown(void);
@@ -150,7 +150,7 @@ const char *md_data_problem(void);
  * mitnehmen; der Zwischenspeicher folgt im Hintergrund. false = nicht alles ging (*error) */
 bool md_set_data_parent(const char *parent, char **error);
 /* Dateien des Zwischenspeichers (nur diese) aus old_dir in den Datenordner holen, im
- * Hintergrund; für den eigenen Cacheordner bis 2.2 */
+ * Hintergrund; für einen alten eigenen Cacheordner */
 void md_adopt_cache(const char *old_dir);
 const char *md_log_path(void);
 void md_log(const char *format, ...) G_GNUC_PRINTF(1, 2);

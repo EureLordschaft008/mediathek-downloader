@@ -3,7 +3,7 @@
  * ==================================================
  * Bindet md_core.c direkt ein, um an die statischen Funktionen zu kommen. Downloads laufen
  * über einen kleinen HTTP-Server auf 127.0.0.1 in diesem Programm, alle Dateien in einem
- * temporären Ordner (test_util.h). Aufruf: make test
+ * temporären Ordner (test_util.h).
  */
 #include "../src/md_core.c"
 
