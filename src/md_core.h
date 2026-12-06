@@ -10,7 +10,7 @@
 #include <glib.h>
 #include <stdbool.h>
 
-#define MD_VERSION "2.8.2"
+#define MD_VERSION "2.8.3"
 #define MD_MAX_DOWNLOADS 4      /* höchstens so viele Downloads gleichzeitig */
 #define MD_MAX_CONVERSIONS 3    /* höchstens so viele Umwandlungen gleichzeitig */
 #define MD_DEFAULT_GPU_QUALITY 64   /* VAAPI-AV1 (0–255) */
@@ -57,8 +57,10 @@ typedef struct {
     GPtrArray *subtitles;       /* MdTrack* */
 } MdTitle;
 
-/* Antworten der Suche zwischenspeichern? USE liest gespeicherte, REFRESH holt neu und speichert */
-typedef enum { MD_CACHE_OFF, MD_CACHE_USE, MD_CACHE_REFRESH } MdCache;
+/* Antworten der Suche zwischenspeichern? USE liest gespeicherte, solange sie frisch sind;
+ * STALE liest sie in jedem Alter (schneller Start, danach im Hintergrund mit USE auffrischen);
+ * REFRESH holt neu und speichert */
+typedef enum { MD_CACHE_OFF, MD_CACHE_USE, MD_CACHE_REFRESH, MD_CACHE_STALE } MdCache;
 
 typedef struct {
     const char *text;           /* Suchbegriff; leer = neueste Einträge */
@@ -67,6 +69,9 @@ typedef struct {
     MdCache cache;
     int min_minutes;            /* kürzere Einträge (Trailer, Clips) ausblenden */
     bool hide_variants;         /* Fassungen mit Gebärdensprache ausblenden */
+    gint64 *stale_since;        /* STALE: ältester Stand (Unix-Zeit) einer abgelaufenen gespeicherten
+                                 * Antwort; bleibt unverändert, wenn alle frisch waren */
+    bool urgent;                /* jemand wartet darauf: vor Abfragen im Hintergrund */
 } MdQuery;
 
 /* Wohin und wie ein Eintrag heruntergeladen wird */
@@ -153,7 +158,10 @@ bool md_set_data_parent(const char *parent, char **error);
  * Hintergrund; für einen alten eigenen Cacheordner */
 void md_adopt_cache(const char *old_dir);
 const char *md_log_path(void);
+/* Zeile ins Protokoll. Sie wartet im Speicher und kommt höchstens alle LOG_FLUSH_SECONDS in die
+ * Datei, sofort bei md_log_flush, beim Beenden und bei einem Absturz. */
 void md_log(const char *format, ...) G_GNUC_PRINTF(1, 2);
+void md_log_flush(void);                /* Wartendes jetzt schreiben (z. B. vor dem Öffnen) */
 bool md_have_tools(char **missing);     /* curl, ffmpeg, ffprobe vorhanden? */
 bool md_gpu_available(void);            /* AV1-Encoder per VAAPI nutzbar? (kurzer Test) */
 
